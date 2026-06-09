@@ -3,11 +3,15 @@ import pmx from 'pmx';
 import { createServer, ServerResponse, IncomingMessage } from 'http';
 import net from 'net';
 import fs from 'fs';
+import zlib from 'zlib';
+import { promisify } from 'util';
 import { startPm2Connect } from './core/pm2';
 import { initLogger } from './utils/logger';
 import { initMetrics, combineAllRegistries } from './metrics';
 
 const DEFAULT_PREFIX = 'pm2';
+
+const gzip = promisify(zlib.gzip);
 
 const startPromServer = (prefix: string, moduleConfig: IConfig) => {
     initMetrics(prefix);
@@ -16,13 +20,30 @@ const startPromServer = (prefix: string, moduleConfig: IConfig) => {
     const port = Number(moduleConfig.port);
     const hostname = moduleConfig.hostname;
     const unixSocketPath = moduleConfig.unix_socket_path;
+    const compress = moduleConfig.compress;
 
-    const promServer = createServer(async (_req: IncomingMessage, res: ServerResponse) => {
+    const promServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
         const mergedRegistry = combineAllRegistries(Boolean(moduleConfig.aggregate_app_metrics));
         mergedRegistry.setDefaultLabels({ serviceName });
 
+        const metrics = await mergedRegistry.metrics();
+
         res.setHeader('Content-Type', mergedRegistry.contentType);
-        res.end(await mergedRegistry.metrics());
+        res.setHeader('Vary', 'Accept-Encoding');
+
+        const acceptEncodingHeader = req.headers['accept-encoding'];
+        const acceptEncoding = Array.isArray(acceptEncodingHeader)
+          ? acceptEncodingHeader.join(', ')
+          : acceptEncodingHeader ?? '';
+        const acceptsGzip = /\bgzip\b/i.test(acceptEncoding);
+
+        if (compress && acceptsGzip) {
+            const compressed = await gzip(metrics);
+            res.setHeader('Content-Encoding', 'gzip');
+            res.end(compressed);
+        } else {
+            res.end(metrics);
+        }
 
         return;
     });
@@ -102,6 +123,7 @@ pmx.initModule(
                 ['Service name', moduleConfig.service_name ? moduleConfig.service_name : `N/A`],
                 ['Check interval', `${moduleConfig.app_check_interval} ms`],
                 ['Prefix', moduleConfig.prefix ?? DEFAULT_PREFIX],
+                ['Compress response', moduleConfig.compress ? 'Enabled' : 'Disabled'],
             ],
         });
     }

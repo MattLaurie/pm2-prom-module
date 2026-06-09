@@ -7,6 +7,7 @@ type IConfig = {
     aggregate_app_metrics: boolean;
     app_check_interval: number;
     prefix: string;
+    compress: boolean;
 };
 
 type IPMXConfig = {
